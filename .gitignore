@@ -1,0 +1,29 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+env/
+.pytest_cache/
+.ipynb_checkpoints/
+
+# Local database (rebuilt by the pipeline)
+*.db
+*.sqlite
+*.sqlite3
+*.db-journal
+
+# Files dropped in to be processed stay on your laptop
+data/incoming/*
+data/processed/*
+data/rejected/*
+!data/incoming/.gitkeep
+!data/processed/.gitkeep
+!data/rejected/.gitkeep
+
+# Excel lock files and OS clutter
+~$*.xlsx
+.DS_Store
+Thumbs.db
+.env

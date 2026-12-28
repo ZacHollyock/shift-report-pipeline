@@ -1,0 +1,35 @@
+# Runs the whole pipeline on GitHub on every push:
+# loads the demo shift reports, shows what landed in the database, then runs the tests.
+name: Run pipeline
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  pipeline:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Get the code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install packages
+        run: pip install -r requirements.txt
+
+      - name: Drop the six sample shifts into data/incoming
+        run: cp data/samples/Shift*.xlsx data/incoming/
+
+      - name: Load shift reports
+        run: python src/load_all.py
+
+      - name: Check the database
+        run: python src/check.py
+
+      - name: Run tests
+        run: pytest -v

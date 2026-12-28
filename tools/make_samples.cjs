@@ -259,6 +259,7 @@ async function runApp(report, createdAt, exportAt) {
   const S = w.Shift;
   const c = S.calc();
   const issues = S.validate(c).list, todo = S.missing(c);
+  if (!exportAt) return { w };
   w.__setNow(Date.parse(exportAt + 'Z'));
   w.ShiftLastExport = null;
   await w.ShiftExport(true);
@@ -268,15 +269,106 @@ async function runApp(report, createdAt, exportAt) {
   return { name: last.name, buf: Buffer.from(last.buf), c, w };
 }
 
+/* ---------- demo test cases: files with something wrong, for the pipeline's checks ---------- */
+const TEST_PLANS = {
+  '2026-12-25 Day': {
+    date: '2026-12-25', shift: 'Day', crew: 'A crew', c: crewA, weather: 'Hot', created: '05:50', exported: ['2026-12-25', '11:42'],
+    toolbox: 'Heat stress and hydration', safety: [],
+    delays: [{ unit: 'DT16', code: 'BD', start: '08:05', minutes: 45, comment: 'Air leak on park brake line, fixed by fitter' }],
+    absent: [],
+    ex01Lines: [{ material: 'Ore', source: '3-480-014', dest: 'ROM pad', share: 1 }],
+    ex02Lines: { source785: '3-470-023', source777: '3-470-023' },
+    drill: { pattern: '3-490-007', holes: 22, metres: 132 },
+    blast: { fired: false, shot: '', time: '', bcm: '' },
+    anc: { DZ01: 8.4, GR01: 7.8, WC01: 10.6 },
+    notes: 'Mid-shift backup. EX01 on ore at 3-480-014, EX02 on waste at 3-470-023.', next: '',
+  },
+  '2026-12-25 Night': {
+    date: '2026-12-25', shift: 'Night', crew: 'B crew', c: crewB, weather: 'Fine', created: '17:45', exported: ['2026-12-26', '06:24'],
+    toolbox: 'Fatigue on night shift', safety: [],
+    delays: [{ unit: 'EX02', code: 'BD', start: '22:15', minutes: 70, comment: 'Slew motor fault light, electrician reset and checked' }],
+    absent: [],
+    ex01Lines: [{ material: 'Ore', source: '3-480-014', dest: 'ROM pad', share: 0.8 }, { material: 'Low grade', source: '3-480-014', dest: 'Low grade stockpile', share: 0.2 }],
+    ex02Lines: { source785: '3-470-023', source777: '3-470-023' },
+    drill: { pattern: '3-490-007', holes: 50, metres: 300 },
+    blast: { fired: false, shot: '', time: '', bcm: '' },
+    anc: { DZ01: 7.4, GR01: 6.6, WC01: 5.2 },
+    notes: 'Steady night. EX02 lost 70 min to a slew motor fault. EX01 on ore and low grade at 3-480-014.',
+    next: 'EX01 on ore at 3-480-014. EX02 on waste at 3-470-023. DR02 has 182 holes done on 3-490-007.',
+  },
+  '2026-12-26 Day': {
+    date: '2026-12-26', shift: 'Day', crew: 'A crew', c: crewA, weather: 'Hot', created: '05:48', exported: ['2026-12-26', '18:22'],
+    toolbox: 'Isolation and tag-out', safety: [],
+    delays: [{ unit: 'DT21', code: 'PM', start: '06:30', minutes: 120, comment: '250 hr service' }],
+    absent: [],
+    ex01Lines: [{ material: 'Ore', source: '3-480-014', dest: 'ROM pad', share: 0.86 }, { material: 'Low grade', source: '3-480-015', dest: 'Low grade stockpile', share: 0.14 }],
+    ex02Lines: { source785: '3-470-023', source777: '3-470-023' },
+    drill: { pattern: '3-490-007', holes: 60, metres: 360 },
+    blast: { fired: false, shot: '', time: '', bcm: '' },
+    anc: { DZ01: 9.0, GR01: 8.3, WC01: 10.5 },
+    notes: 'Good shift. EX01 on ore at 3-480-014, EX02 on waste at 3-470-023. DT21 had its 250 hr service.',
+    next: 'EX01 nearly through the ore on 3-480-014. DR02 has 242 holes done on 3-490-007.',
+  },
+};
+
+async function exportAgain(w, at, final) {
+  w.__setNow(Date.parse(at + 'Z'));
+  w.ShiftLastExport = null;
+  await w.ShiftExport(final);
+  const last = w.ShiftLastExport;
+  if (!last) throw new Error('export refused: ' + w.document.getElementById('exportMsg').textContent);
+  return { name: last.name, buf: Buffer.from(last.buf) };
+}
+
+async function testCases(windows, outDir) {
+  fs.mkdirSync(outDir, { recursive: true });
+  const out = [];
+  const save = (f, why) => { fs.writeFileSync(path.join(outDir, f.name), f.buf); out.push({ file: f.name, expect: why }); };
+
+  // 1. Rev 2 of 23 Dec night: the supervisor corrected EX02's 777 loads after checking the truck tally the next morning
+  const w = windows['2026-12-23 Night'], R = w.Shift.report;
+  const line = R.production.find(p => p.digger === 'EX02' && p.truck === 'CAT 777');
+  line.loads = String(Number(line.loads) + 8);
+  R.handover.notes += ' Rev 2: EX02 777 loads corrected by +8 after checking the truck tally sheet.';
+  save(await exportAgain(w, '2026-12-24T07:15:00', true), 'Loaded: replaces rev 1 in the clean views');
+
+  // 2. 25 Dec day, exported as a draft backup mid-shift
+  const d = build(TEST_PLANS['2026-12-25 Day']);
+  d.equipment.forEach(e => { e.smuEnd = ''; });   // SMU end readings aren't taken until end of shift
+  d.production.forEach(p => { p.loads = String(Math.round(Number(p.loads) * 0.45)); });
+  d.drill[0].hours = '';
+  const dw = (await runApp(d, '2026-12-25T05:50:00', null)).w;
+  save(await exportAgain(dw, '2026-12-25T11:42:00', false), 'Rejected: Report is not Final');
+
+  // 3. 25 Dec night, final, but a minus sign typed in front of one line's loads
+  const n = build(TEST_PLANS['2026-12-25 Night']);
+  const typo = n.production.find(p => p.digger === 'EX02' && p.truck === 'CAT 777');
+  typo.loads = '-' + typo.loads;
+  const nw = (await runApp(n, '2026-12-25T17:45:00', null)).w;
+  save(await exportAgain(nw, '2026-12-26T06:24:00', true), 'Rejected: Negative Loads and BCM');
+
+  // 4. 26 Dec day, final, but DT14's SMU end has a typo (one digit out), giving 30 operating hours.
+  //    The app would refuse to mark this final, so its checks are switched off here: this stands in for a file
+  //    edited after export, or one from a tool without the app's checks.
+  const t = build(TEST_PLANS['2026-12-26 Day']);
+  const dt14 = t.equipment.find(e => e.unit === 'DT14');
+  dt14.smuEnd = (Number(dt14.smuEnd) + 20).toFixed(1);
+  const tw = (await runApp(t, '2026-12-26T05:48:00', null)).w;
+  tw.Shift.validate = () => ({ list: [], units: new Set(), dupes: new Set(), overlaps: new Set() });
+  save(await exportAgain(tw, '2026-12-26T18:22:00', true), 'Rejected: Hours over 12 for DT14');
+  console.table(out);
+}
+
 (async () => {
   const summary = [];
   let lastW;
+  const windows = {};
   for (const p of SHIFTS) {
     const report = build(p);
     const created = `${p.date}T${p.created}:00`;
     const exp = `${p.exported[0]}T${p.exported[1]}:00`;
     const { name, buf, c, w } = await runApp(report, created, exp);
-    lastW = w;
+    lastW = w; windows[`${p.date} ${p.shift}`] = w;
     for (const d of outDirs) { fs.mkdirSync(d, { recursive: true }); fs.writeFileSync(path.join(d, name), buf); }
     summary.push({ file: name, id: report.id, loads: c.loads, bcm: Math.round(c.bcm), tonnes: Math.round(c.tonnes), metres: c.metres, avail: +(c.avail * 100).toFixed(1), util: +(c.util * 100).toFixed(1) });
   }
@@ -287,4 +379,5 @@ async function runApp(report, createdAt, exportAt) {
   for (const d of outDirs) fs.writeFileSync(path.join(d, setup.n), setup.buf);
   console.table(summary);
   console.log('setup:', setup.n);
+  if (process.env.TEST_OUT) await testCases(windows, process.env.TEST_OUT);
 })().catch(e => { console.error(e); process.exit(1); });
